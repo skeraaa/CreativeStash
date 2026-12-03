@@ -29,6 +29,10 @@ public class CreativeStashClient implements ClientModInitializer {
                 FabricItemGroup.builder()
                         .icon(() -> new ItemStack(Items.ENDER_CHEST))
                         .displayName(Text.literal("Creative Stash"))
+                        .entries((displayContext, entries) -> {
+                            // Добавляем пустышку, чтобы Fabric не прятал пустую вкладку
+                            entries.add(Items.PAPER);
+                        })
                         .build()
         );
 
