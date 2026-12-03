@@ -43,14 +43,10 @@ public abstract class CreativeInventoryScreenMixin extends HandledScreen<Creativ
     private void syncSlotsToScreen() {
         if (!isStashTab()) return;
         StashStorage.ensureCapacity();
-        int rowOffset = getRowOffset();
-        this.handler.itemList.clear();
 
-        for (int i = 0; i < 45; i++) {
-            int storageIndex = (rowOffset * 9) + i;
-            ItemStack stack = storageIndex < StashStorage.ITEMS.size()
-                    ? StashStorage.ITEMS.get(storageIndex)
-                    : ItemStack.EMPTY;
+        // Передаём в handler ВЕСЬ список предметов, чтобы ванильный скроллбар видел реальную длину сундука
+        this.handler.itemList.clear();
+        for (ItemStack stack : StashStorage.ITEMS) {
             this.handler.itemList.add(stack.copy());
         }
         this.handler.scrollItems(this.scrollPosition);
@@ -76,6 +72,7 @@ public abstract class CreativeInventoryScreenMixin extends HandledScreen<Creativ
     private void onStashMouseClick(Slot slot, int slotId, int button, SlotActionType actionType, CallbackInfo ci) {
         if (!isStashTab() || slot == null) return;
 
+        // Верхние 45 слотов (сетка нашего сундука)
         if (slot.inventory != this.client.player.getInventory() && slot.getIndex() >= 0 && slot.getIndex() < 45) {
             ci.cancel();
 
@@ -87,47 +84,83 @@ public abstract class CreativeInventoryScreenMixin extends HandledScreen<Creativ
             ItemStack stored = StashStorage.ITEMS.get(storageIndex);
             ItemStack cursor = this.handler.getCursorStack();
 
-            if (actionType == SlotActionType.CLONE && cursor.isEmpty() && !stored.isEmpty()) {
+            // Двойной ЛКМ — собрать все похожие вещи (с такими же NBT/компонентами) из хранилища в руку
+            if (actionType == SlotActionType.PICKUP_ALL && !cursor.isEmpty()) {
+                for (int i = 0; i < StashStorage.ITEMS.size(); i++) {
+                    ItemStack item = StashStorage.ITEMS.get(i);
+                    if (!item.isEmpty() && ItemStack.areItemsAndComponentsEqual(cursor, item)) {
+                        int space = cursor.getMaxCount() - cursor.getCount();
+                        if (space <= 0) break;
+                        int take = Math.min(space, item.getCount());
+                        cursor.increment(take);
+                        item.decrement(take);
+                        if (item.isEmpty()) {
+                            StashStorage.ITEMS.set(i, ItemStack.EMPTY);
+                        }
+                    }
+                }
+            }
+            // Средняя кнопка мыши — взять бесконечную копию полного стака
+            else if (actionType == SlotActionType.CLONE && cursor.isEmpty() && !stored.isEmpty()) {
                 ItemStack copy = stored.copy();
                 copy.setCount(copy.getMaxCount());
                 this.handler.setCursorStack(copy);
-            } else if (actionType == SlotActionType.QUICK_MOVE) {
+            }
+            // Shift + клик — быстро забрать в инвентарь игрока
+            else if (actionType == SlotActionType.QUICK_MOVE) {
                 if (!stored.isEmpty()) {
-                    if (this.client.player.getInventory().insertStack(stored.copy())) {
-                        StashStorage.ITEMS.set(storageIndex, ItemStack.EMPTY);
+                    ItemStack toMove = stored.copy();
+                    if (this.client.player.getInventory().insertStack(toMove)) {
+                        if (toMove.isEmpty()) {
+                            StashStorage.ITEMS.set(storageIndex, ItemStack.EMPTY);
+                        } else {
+                            StashStorage.ITEMS.set(storageIndex, toMove);
+                        }
                         this.client.player.playerScreenHandler.sendContentUpdates();
                     }
                 }
-            } else if (actionType == SlotActionType.PICKUP) {
+            }
+            // Обычный клик ЛКМ / ПКМ
+            else if (actionType == SlotActionType.PICKUP) {
                 if (cursor.isEmpty()) {
                     if (!stored.isEmpty()) {
                         if (button == 1 && stored.getCount() > 1) {
                             int half = (stored.getCount() + 1) / 2;
                             this.handler.setCursorStack(stored.split(half));
                         } else {
-                            this.handler.setCursorStack(stored);
+                            this.handler.setCursorStack(stored.copy());
                             StashStorage.ITEMS.set(storageIndex, ItemStack.EMPTY);
                         }
                     }
                 } else {
                     if (stored.isEmpty()) {
                         if (button == 1) {
-                            StashStorage.ITEMS.set(storageIndex, cursor.split(1));
+                            // ПКМ — положить ровно 1 штуку
+                            ItemStack one = cursor.copy();
+                            one.setCount(1);
+                            StashStorage.ITEMS.set(storageIndex, one);
+                            cursor.decrement(1);
+                            if (cursor.isEmpty()) this.handler.setCursorStack(ItemStack.EMPTY);
                         } else {
-                            StashStorage.ITEMS.set(storageIndex, cursor);
+                            // ЛКМ — положить ВЕСЬ стак целиком
+                            StashStorage.ITEMS.set(storageIndex, cursor.copy());
                             this.handler.setCursorStack(ItemStack.EMPTY);
                         }
                     } else if (ItemStack.areItemsAndComponentsEqual(stored, cursor)) {
+                        // Объединить в один стак
                         int max = stored.getMaxCount();
                         int space = max - stored.getCount();
                         if (space > 0) {
                             int toAdd = (button == 1) ? 1 : Math.min(space, cursor.getCount());
                             stored.increment(toAdd);
                             cursor.decrement(toAdd);
+                            if (cursor.isEmpty()) this.handler.setCursorStack(ItemStack.EMPTY);
                         }
                     } else {
-                        StashStorage.ITEMS.set(storageIndex, cursor);
-                        this.handler.setCursorStack(stored);
+                        // Поменять местами предмет в руке и в слоте
+                        ItemStack temp = stored.copy();
+                        StashStorage.ITEMS.set(storageIndex, cursor.copy());
+                        this.handler.setCursorStack(temp);
                     }
                 }
             }
@@ -135,9 +168,10 @@ public abstract class CreativeInventoryScreenMixin extends HandledScreen<Creativ
             syncSlotsToScreen();
             saveCurrentState();
         }
+        // Shift + клик по инвентарю игрока — быстро убрать вещь в сундук
         else if (slot.inventory == this.client.player.getInventory() && actionType == SlotActionType.QUICK_MOVE && slot.hasStack()) {
             ci.cancel();
-            ItemStack playerStack = slot.getStack();
+            ItemStack playerStack = slot.getStack().copy();
             StashStorage.ensureCapacity();
 
             for (int i = 0; i < StashStorage.ITEMS.size(); i++) {
